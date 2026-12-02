@@ -15,9 +15,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"orchids-api/internal/config"
 	"orchids-api/internal/debug"
+	apperrors "orchids-api/internal/errors"
 	"orchids-api/internal/httpclient"
 	"orchids-api/internal/prompt"
 	"orchids-api/internal/store"
@@ -64,9 +66,7 @@ func TestConversationCreateReportsUpstreamRefusal(t *testing.T) {
 	client := NewFromAccount(&store.Account{ClientCookie: `{"sid":"x"}`}, &config.Config{DoubaoBaseURL: server.URL})
 	_, err := client.createConversation(context.Background(), client.jar(), "")
 	testutil.Error(t, err)
-	if !strings.Contains(err.Error(), "712012002") || !strings.Contains(err.Error(), "不支持编码类型") {
-		t.Fatalf("error=%v", err)
-	}
+	testutil.Falsef(t, !strings.Contains(err.Error(), "712012002") || !strings.Contains(err.Error(), "不支持编码类型"), "error=%v", err)
 }
 
 // encoding/json decodes JSON numbers into float64, and fmt.Sprint renders
@@ -74,13 +74,9 @@ func TestConversationCreateReportsUpstreamRefusal(t *testing.T) {
 // unclassified error, so the gateway retried a risk-control verdict 21 times.
 func TestStreamErrorKeepsTheIntegerErrorCode(t *testing.T) {
 	var payload map[string]any
-	if err := json.Unmarshal([]byte(`{"error_code":710022002,"error_msg":"busy"}`), &payload); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(`{"error_code":710022002,"error_msg":"busy"}`), &payload))
 	err := upstreamStreamError(payload)
-	if !strings.HasPrefix(err.Error(), "status=429:") || !strings.Contains(err.Error(), "710022002") {
-		t.Fatalf("error=%v", err)
-	}
+	testutil.Falsef(t, !strings.HasPrefix(err.Error(), "status=429:") || !strings.Contains(err.Error(), "710022002"), "error=%v", err)
 }
 
 // A shark_admin verify challenge cannot be answered by replaying the request,
@@ -89,16 +85,12 @@ func TestStreamErrorSurfacesTheHumanVerificationChallenge(t *testing.T) {
 	decision := `{\"code\":\"10000\",\"from\":\"shark_admin\",\"type\":\"verify\",\"subtype\":\"semantic_reasoning\",\"detail\":\"token\"}`
 	raw := `{"error_code":710022004,"error_msg":"rate limited","extra":{"ack":"1","decision":"` + decision + `"}}`
 	var payload map[string]any
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(raw), &payload))
 	err := upstreamStreamError(payload)
 	if !strings.Contains(err.Error(), "requires human verification") || !strings.Contains(err.Error(), "shark_admin/verify/semantic_reasoning") {
 		t.Fatalf("error=%v", err)
 	}
-	if strings.HasPrefix(err.Error(), "status=429") {
-		t.Fatalf("a verification challenge must not look retryable: %v", err)
-	}
+	testutil.Falsef(t, strings.HasPrefix(err.Error(), "status=429"), "a verification challenge must not look retryable: %v", err)
 }
 
 // A downstream conversation id selects its own child conversation under the
@@ -124,9 +116,7 @@ func TestConversationIsIsolatedPerDownstreamID(t *testing.T) {
 	// root, alpha child, beta child.
 	testutil.Equal(t, created, 3)
 	testutil.Equal(t, alphaAgain, alpha)
-	if alpha == beta {
-		t.Fatalf("two downstream conversations shared one upstream conversation: %q", alpha)
-	}
+	testutil.Falsef(t, alpha == beta, "two downstream conversations shared one upstream conversation: %q", alpha)
 }
 
 func TestConversationRequiresBoundIdentity(t *testing.T) {
@@ -159,9 +149,7 @@ func TestConsumeStreamUsesDeltaAndFallsBackToSnapshot(t *testing.T) {
 
 func TestConsumeStreamNeverFallsBackToUserEcho(t *testing.T) {
 	text, err := consumeStream(strings.NewReader("event: FULL_MSG_NOTIFY\ndata: {\"message\":{\"message_id\":\"user\"}}\n\nevent: STREAM_MSG_NOTIFY\ndata: {\"message\":{\"message_id\":\"user\"},\"content\":{\"content_block\":[{\"content\":{\"text_block\":{\"text\":\"prompt\"}}}]}}\n\n"), func(string) {})
-	if !errors.Is(err, errIncompleteChatStream) {
-		t.Fatalf("expected missing answer error, got %v", err)
-	}
+	testutil.Falsef(t, !errors.Is(err, errIncompleteChatStream), "expected missing answer error, got %v", err)
 	testutil.Equal(t, text, "")
 }
 
@@ -184,12 +172,8 @@ data: {"message":{"message_id":"bot"},"content":{"content_block":[{"block_type":
 	var emitted []string
 	text, err := consumeStream(strings.NewReader(placeholder+final+repeat), func(value string) { emitted = append(emitted, value) })
 	testutil.NoError(t, err)
-	if strings.Count(text, "https://cdn.example/original.png") != 1 {
-		t.Fatalf("text=%q", text)
-	}
-	if strings.Contains(text, "thumb.png") {
-		t.Fatalf("the original should win over the thumbnail: %q", text)
-	}
+	testutil.Falsef(t, strings.Count(text, "https://cdn.example/original.png") != 1, "text=%q", text)
+	testutil.Falsef(t, strings.Contains(text, "thumb.png"), "the original should win over the thumbnail: %q", text)
 	if !strings.Contains(strings.Join(emitted, ""), "![generated image 1](https://cdn.example/original.png)") {
 		t.Fatalf("emitted=%q", emitted)
 	}
@@ -271,9 +255,7 @@ func TestPassportHeadersAndQRFailuresKeepUsefulSafeDetail(t *testing.T) {
 	testutil.Equal(t, headers.Get("X-Tt-Passport-Csrf-Token"), "csrf")
 	payload, detail := decodeQRResponse([]byte(`{"data":{"error_code":2035,"description":"invalid request"}}`))
 	testutil.Equal(t, payload.ErrorCode, 2035)
-	if !strings.Contains(detail, "2035") || !strings.Contains(detail, "invalid request") {
-		t.Fatalf("detail=%q", detail)
-	}
+	testutil.Falsef(t, !strings.Contains(detail, "2035") || !strings.Contains(detail, "invalid request"), "detail=%q", detail)
 }
 
 func TestFetchQRReportsBothUpstreamFailures(t *testing.T) {
@@ -285,9 +267,7 @@ func TestFetchQRReportsBothUpstreamFailures(t *testing.T) {
 	client := NewFromAccount(nil, &config.Config{DoubaoBaseURL: server.URL, DoubaoAccountsURL: server.URL})
 	_, err := fetchQR(context.Background(), client, cookieJar{})
 	testutil.Error(t, err)
-	if !strings.Contains(err.Error(), "http=403") || !strings.Contains(err.Error(), "2035") {
-		t.Fatalf("error=%v", err)
-	}
+	testutil.Falsef(t, !strings.Contains(err.Error(), "http=403") || !strings.Contains(err.Error(), "2035"), "error=%v", err)
 }
 
 func TestFetchQRDecodesCompressedPassportJSON(t *testing.T) {
@@ -305,12 +285,14 @@ func TestFetchQRDecodesCompressedPassportJSON(t *testing.T) {
 }
 
 func TestChatBodyUsesConfiguredModel(t *testing.T) {
-	raw, err := chatBodyWithAttachments("conversation", "local_test", "hello", "doubao-pro", nil)
+	pro, _ := FindModel("doubao-pro")
+	raw, err := chatBodyWithAttachments("conversation", "local_test", "hello", pro, nil)
 	testutil.NoError(t, err)
 	if !bytes.Contains(raw, []byte(`"model_item_key":"5"`)) || !bytes.Contains(raw, []byte(`"mode_id":"3"`)) {
 		t.Fatalf("body missing pro route: %s", raw)
 	}
-	think, err := chatBodyWithAttachments("conversation", "local_test", "hello", "doubao-think", nil)
+	thinking, _ := FindModel("doubao-think")
+	think, err := chatBodyWithAttachments("conversation", "local_test", "hello", thinking, nil)
 	testutil.NoError(t, err)
 	testutil.True(t, bytes.Contains(think, []byte(`"need_deep_think":1`)) && bytes.Contains(think, []byte(`"use_deep_think":"1"`)),
 		"thinking alias lacked the upstream selector")
@@ -319,29 +301,22 @@ func TestChatBodyUsesConfiguredModel(t *testing.T) {
 // The builder split must keep every field the web client depends on, including
 // the duplicated values that live in both option and ext.
 func TestChatBodyKeepsTheWebClientEnvelope(t *testing.T) {
-	raw, err := chatBodyWithAttachments("conv-1", "local_test", "hello", "doubao-work", nil)
+	model, _ := FindModel("doubao-work")
+	raw, err := chatBodyWithAttachments("conv-1", "local_test", "hello", model, nil)
 	testutil.NoError(t, err)
 	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &body))
 	meta, _ := body["client_meta"].(map[string]any)
-	if meta["conversation_id"] != "conv-1" || meta["bot_id"] != botID {
-		t.Fatalf("client_meta=%v", meta)
-	}
+	testutil.Falsef(t, meta["conversation_id"] != "conv-1" || meta["bot_id"] != botID, "client_meta=%v", meta)
 	option, _ := body["option"].(map[string]any)
 	for _, key := range []string{"conversation_init_option", "conversation_init_ext", "model_config", "aggregate_params"} {
-		if option[key] == nil {
-			t.Fatalf("option missing %s: %v", key, option)
-		}
+		testutil.Falsef(t, option[key] == nil, "option missing %s: %v", key, option)
 	}
 	if option["agent_mode"] != float64(1) || option["conversation_mode"] != float64(2) {
 		t.Fatalf("work route lost its agent/conversation mode: %v", option)
 	}
 	ext, _ := body["ext"].(map[string]any)
-	if ext["agent_mode"] != "1" || ext["general_task_param"] != `{"server_do_compare":true}` {
-		t.Fatalf("ext=%v", ext)
-	}
+	testutil.Falsef(t, ext["agent_mode"] != "1" || ext["general_task_param"] != `{"server_do_compare":true}`, "ext=%v", ext)
 	msgs, _ := body["messages"].([]any)
 	if len(msgs) != 1 {
 		t.Fatalf("messages=%v", body["messages"])
@@ -352,14 +327,13 @@ func TestChatBodyKeepsTheWebClientEnvelope(t *testing.T) {
 // attachment turn look hand-built: the model reported no image until every
 // field the reference project documented was present.
 func TestChatBodyKeepsTheFullOptionEnvelope(t *testing.T) {
-	raw, err := chatBodyWithAttachments("conv-1", "local_test", "hello", "doubao", nil)
+	model, _ := FindModel("doubao")
+	raw, err := chatBodyWithAttachments("conv-1", "local_test", "hello", model, nil)
 	testutil.NoError(t, err)
 	var body struct {
 		Option map[string]json.RawMessage `json:"option"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &body))
 	for _, key := range []string{
 		"send_message_scene", "collect_id", "is_audio", "answer_with_suggest", "tts_switch",
 		"need_deep_think", "click_clear_context", "from_suggest", "is_regen", "is_replace",
@@ -419,9 +393,7 @@ func TestSigV4AuthorizationShape(t *testing.T) {
 		"SignedHeaders=x-amz-date;x-amz-security-token",
 		"Signature=",
 	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("authorization missing %q: %s", want, got)
-		}
+		testutil.Falsef(t, !strings.Contains(got, want), "authorization missing %q: %s", want, got)
 	}
 	if got != sigV4Authorization(creds, "20261111T010203Z", http.MethodGet, "/", "Action=ApplyImageUpload&Version=2018-08-01") {
 		t.Fatal("signature is not deterministic")
@@ -438,14 +410,10 @@ func TestCanonicalQueryEncodesAndSorts(t *testing.T) {
 // Attachment blocks must precede the text block and reference the uploaded uri.
 func TestAttachmentMessagesCarryTheUploadedURI(t *testing.T) {
 	messages := attachmentMessages([]storeURI{{URI: "tos-cn-i-x/a.txt", Name: "a.txt", Size: 3}})
-	if len(messages) != 1 {
-		t.Fatalf("messages=%v", messages)
-	}
+	testutil.Falsef(t, len(messages) != 1, "messages=%v", messages)
 	raw, _ := json.Marshal(messages[0])
 	for _, want := range []string{`"block_type":10052`, `"uri":"tos-cn-i-x/a.txt"`, `"name":"a.txt"`, `"upload_status":1`} {
-		if !strings.Contains(string(raw), want) {
-			t.Fatalf("attachment missing %s: %s", want, raw)
-		}
+		testutil.Falsef(t, !strings.Contains(string(raw), want), "attachment missing %s: %s", want, raw)
 	}
 }
 
@@ -455,13 +423,9 @@ func TestImageAttachmentUsesTheImageShape(t *testing.T) {
 	messages := attachmentMessages([]storeURI{{URI: "tos-cn-i-x/a.png", Name: "a.png", Size: 9, Image: true}})
 	raw, _ := json.Marshal(messages[0])
 	for _, want := range []string{`"type":1`, `"uri":"tos-cn-i-x/a.png"`, `"image_ori":{`, `"parse_state":0`} {
-		if !strings.Contains(string(raw), want) {
-			t.Fatalf("image attachment missing %s: %s", want, raw)
-		}
+		testutil.Falsef(t, !strings.Contains(string(raw), want), "image attachment missing %s: %s", want, raw)
 	}
-	if strings.Contains(string(raw), `"file":`) {
-		t.Fatalf("an image must not use the file shape: %s", raw)
-	}
+	testutil.Falsef(t, strings.Contains(string(raw), `"file":`), "an image must not use the file shape: %s", raw)
 }
 
 func TestAttachmentDataDecodesInlineFiles(t *testing.T) {
@@ -482,9 +446,7 @@ func TestAttachmentDataDecodesInlineFiles(t *testing.T) {
 // turn into an unbounded fan-out of outbound requests.
 func TestPromptURLsAreExtractedInOrderAndCapped(t *testing.T) {
 	got := promptURLs("see https://a.example/one.txt and https://b.example/two, again https://a.example/one.txt plus https://c.example/three and https://d.example/four", 3)
-	if len(got) != 3 {
-		t.Fatalf("got %v", got)
-	}
+	testutil.Falsef(t, len(got) != 3, "got %v", got)
 	testutil.Equal(t, got[0], "https://a.example/one.txt")
 	testutil.Equal(t, got[1], "https://b.example/two")
 	testutil.Equal(t, got[2], "https://c.example/three")
@@ -492,9 +454,47 @@ func TestPromptURLsAreExtractedInOrderAndCapped(t *testing.T) {
 
 func TestPromptURLsIgnoreNonHTTPSchemes(t *testing.T) {
 	got := promptURLs("file:///etc/passwd ftp://x/y data:text/plain,hi https://ok.example/a", 3)
-	if len(got) != 1 || got[0] != "https://ok.example/a" {
-		t.Fatalf("got %v", got)
+	testutil.Falsef(t, len(got) != 1 || got[0] != "https://ok.example/a", "got %v", got)
+}
+
+func TestChatPromptExpandsOnlyCurrentUserLinksWithinBudget(t *testing.T) {
+	const old = "https://old.example/page"
+	const current = "https://new.example/a https://new.example/b https://new.example/c"
+	req := upstream.UpstreamRequest{}
+	testutil.NoError(t, json.Unmarshal([]byte(`[{"role":"user","content":"https://previous.example/"},{"role":"assistant","content":"`+old+`"},{"role":"user","content":[{"type":"text","text":"`+current+`"}]}]`), &req.Messages))
+	var fetched []string
+	fetch := func(_ context.Context, link string) (string, bool, error) {
+		fetched = append(fetched, link)
+		return strings.Repeat("豆", urlTextMaxBytes/3), true, nil
 	}
+	out, err := chatPrompt(t.Context(), req, false, fetch)
+	testutil.NoError(t, err)
+	testutil.Equal(t, strings.Join(fetched, " "), current)
+	testutil.MustContainAll(t, out, old, "[Page content truncated.]")
+	testutil.CheckNotContain(t, out, "[content of "+old+"]")
+	baseLen := len(renderPrompt(req))
+	if n := len(out) - baseLen; n > maxExpandedURLBytes || n < maxExpandedURLBytes-3 || !utf8.ValidString(out) {
+		t.Fatalf("added %d bytes; want a UTF-8 expansion within the %d-byte budget", n, maxExpandedURLBytes)
+	}
+
+	fetched = nil
+	req.Messages = req.Messages[:2]
+	out, err = chatPrompt(t.Context(), req, false, fetch)
+	testutil.NoError(t, err)
+	testutil.Equal(t, len(fetched), 0)
+	testutil.Equal(t, out, renderPrompt(req))
+}
+
+func TestChatPromptCountsToolInstructionsBeforeFetching(t *testing.T) {
+	req := upstream.UpstreamRequest{Tools: []any{map[string]string{"description": strings.Repeat("x", maxChatPromptBytes)}}}
+	testutil.NoError(t, json.Unmarshal([]byte(`[{"role":"user","content":"https://new.example/now"}]`), &req.Messages))
+	_, err := chatPrompt(t.Context(), req, true, func(context.Context, string) (string, bool, error) {
+		t.Fatal("a rejected prompt must not fetch its links")
+		return "", false, nil
+	})
+	message, local := apperrors.LocalRequestMessage(err)
+	testutil.True(t, local)
+	testutil.MustContain(t, message, "128 KiB")
 }
 
 // The shared outbound guard must reject the addresses that turn this into an

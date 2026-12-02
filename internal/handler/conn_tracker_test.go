@@ -204,9 +204,7 @@ func TestAcquireReservedAccountSelection_WaitsForShortLease(t *testing.T) {
 	}
 	testutil.NoError(t, err, "acquireReservedAccountSelection() error = %v")
 	testutil.Falsef(t, chosen == nil || chosen.ID != acc.ID, "selected account = %#v, want account %d", chosen, acc.ID)
-	if trackedID == nil {
-		t.Fatal("missing account slot release")
-	}
+	testutil.False(t, trackedID == nil, "missing account slot release")
 	testutil.Equal(t, tracker.GetCount(acc.ID), 1)
 	h.releaseTrackedAccount(trackedID)
 	release() // The client cache lease is separate from the concurrency slot.
@@ -265,9 +263,7 @@ func TestAcquireReservedAccountSelection_WaitsForBusyAccountLease(t *testing.T) 
 	}
 	testutil.NoError(t, err, "acquireReservedAccountSelection() error = %v")
 	testutil.Falsef(t, chosen == nil || chosen.ID != acc.ID, "selected account = %#v, want account %d", chosen, acc.ID)
-	if trackedID == nil {
-		t.Fatal("missing account slot release")
-	}
+	testutil.False(t, trackedID == nil, "missing account slot release")
 	testutil.Equal(t, tracker.GetCount(acc.ID), 1)
 	h.releaseTrackedAccount(trackedID)
 	release() // The client cache lease is separate from the concurrency slot.
@@ -334,17 +330,17 @@ func TestHandleMessages_AccountSwitchUsesHandlerConnTracker(t *testing.T) {
 	testutil.Equal(t, localTracker.GetCount(acc2.ID), 1)
 }
 
-func TestDefaultAccountConcurrencyLimitIsTen(t *testing.T) {
+func TestDefaultAccountConcurrencyLimit(t *testing.T) {
 	t.Parallel()
 
-	// Every provider shares one default. The per-channel values this replaced
-	// (WorkBuddy 3, Grok 1) made a channel's capacity depend on
-	// which switch arm it happened to fall into.
+	// Doubao browser accounts start with a smaller limit; explicit limits win.
 	for _, accountType := range []string{"grok", "workbuddy", "cline"} {
 		testutil.Equal(t, effectiveAccountConcurrencyLimit(&store.Account{AccountType: accountType}), 10)
 	}
 	testutil.Equal(t, effectiveAccountConcurrencyLimit(&store.Account{AccountType: "workbuddy", MaxConcurrent: 7}), 7)
 	testutil.Equal(t, effectiveAccountConcurrencyLimit(&store.Account{AccountType: "cline", MaxConcurrent: 4}), 4)
+	testutil.Equal(t, effectiveAccountConcurrencyLimit(&store.Account{AccountType: "doubao"}), 2)
+	testutil.Equal(t, effectiveAccountConcurrencyLimit(&store.Account{AccountType: "doubao", MaxConcurrent: 4}), 4)
 }
 
 func TestTryAcquireTrackedAccount_DoesNotAdmitRequestPastLimit(t *testing.T) {
